@@ -190,3 +190,16 @@ Don't forget to leave a star for this project if you found the solution helpful.
 * Render - server side
 * Netlify - client side
 
+## CI Workflow
+
+This repository includes a GitHub Actions workflow at `.github/workflows/ci.yml`.
+
+- Triggers on `push` to `main`, `pull_request` to `main`, and manual runs via `workflow_dispatch`.
+- Discovers each `package.json` in the repo (currently `frontend` and `backend`), installs dependencies, and conditionally runs `lint`, `test`, and `build` only when applicable.
+- Uses Node.js 20 and npm dependency caching with `actions/setup-node`.
+
+To run it manually:
+
+1. Open the **Actions** tab in GitHub.
+2. Select the **CI** workflow.
+3. Click **Run workflow**.
