@@ -1,0 +1,108 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  discover-packages:
+    name: Discover Node packages
+    runs-on: ubuntu-latest
+    outputs:
+      packages: ${{ steps.discover.outputs.packages }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Find package locations
+        id: discover
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t package_dirs < <(find . -name package.json -not -path "*/node_modules/*" -printf '%h\n' | sed 's|^\./||')
+          if [ ${#package_dirs[@]} -eq 0 ]; then
+            echo "No package.json files found."
+            echo "packages=[]" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          printf 'Discovered package directories:\n%s\n' "${package_dirs[@]}"
+          packages_json="$(printf '%s\n' "${package_dirs[@]}" | jq -R . | jq -s -c .)"
+          echo "packages=${packages_json}" >> "$GITHUB_OUTPUT"
+
+  ci:
+    name: Package CI (${{ matrix.package }})
+    runs-on: ubuntu-latest
+    needs: discover-packages
+    if: ${{ needs.discover-packages.outputs.packages != '[]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        package: ${{ fromJSON(needs.discover-packages.outputs.packages) }}
+
+    defaults:
+      run:
+        working-directory: ${{ matrix.package }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20 with npm cache
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: ${{ matrix.package }}/package-lock.json
+
+      - name: Install dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install
+          fi
+
+      - name: Detect runnable scripts
+        id: scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          has_lint="$(node -p "Boolean(require('./package.json').scripts?.lint)")"
+          has_test_script="$(node -p "Boolean(require('./package.json').scripts?.test)")"
+          has_build="$(node -p "Boolean(require('./package.json').scripts?.build)")"
+          test_script="$(node -p "require('./package.json').scripts?.test ?? ''")"
+
+          if [ "$has_test_script" = "true" ]; then
+            mapfile -t test_files < <(find . -type f \( -name "*.test.js" -o -name "*.test.jsx" -o -name "*.test.ts" -o -name "*.test.tsx" -o -name "*.spec.js" -o -name "*.spec.jsx" -o -name "*.spec.ts" -o -name "*.spec.tsx" \))
+            if [ ${#test_files[@]} -gt 0 ] && [ "$test_script" != "echo \"Error: no test specified\" && exit 1" ]; then
+              has_tests="true"
+            else
+              has_tests="false"
+            fi
+          else
+            has_tests="false"
+          fi
+
+          echo "has_lint=${has_lint}" >> "$GITHUB_OUTPUT"
+          echo "has_tests=${has_tests}" >> "$GITHUB_OUTPUT"
+          echo "has_build=${has_build}" >> "$GITHUB_OUTPUT"
+
+      - name: Run lint
+        if: ${{ steps.scripts.outputs.has_lint == 'true' }}
+        run: npm run lint
+
+      - name: Run tests
+        if: ${{ steps.scripts.outputs.has_tests == 'true' }}
+        run: npm test -- --watch=false
+
+      - name: Run build
+        if: ${{ steps.scripts.outputs.has_build == 'true' }}
+        run: npm run build
